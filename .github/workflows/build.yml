@@ -1,4 +1,4 @@
-name: Build daed official
+name: Build daed official (fixed)
 on:
   workflow_dispatch:
 
@@ -24,27 +24,6 @@ jobs:
           git -C wing log -1 --format='wing: %h %s'
           git -C wing/dae-core log -1 --format='core: %h %s'
 
-      - uses: pnpm/action-setup@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-
-      - name: Build web frontend
-        run: |
-          pnpm install
-          pnpm build --filter daed
-          mkdir -p wing/webrender/web
-          cp -r apps/web/dist/* wing/webrender/web/
-          find wing/webrender/web -name "*.map" -type f -delete
-          find wing/webrender/web -type f -size +4k ! -name "*.gz" ! -name "*.woff" ! -name "*.woff2" \
-            -exec sh -c 'gzip -9 -k "$1"; if [ "$(stat -c %s "$1")" -lt "$(stat -c %s "$1.gz")" ]; then rm "$1.gz"; else rm "$1"; fi' sh {} \;
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.26.11'
-
       - name: Backport Marshaller.Bytes from dae main
         run: |
           python3 - <<'EOF'
@@ -57,17 +36,29 @@ jobs:
               open(p, 'w').write(s.replace(marker, patch, 1))
           EOF
 
-      - name: Compile eBPF + wing codegen + build daed
-        env:
-          BPF_CLANG: clang
-          CGO_ENABLED: '0'
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Build web frontend
         run: |
-          (cd wing/dae-core && go generate ./control/control.go && go generate ./trace/trace.go)
-          (cd wing && go generate ./...)
-          go build -trimpath -buildvcs=false -tags "embedallowed,trace" \
-            -ldflags "-s -w -X github.com/daeuniverse/dae-wing/db.AppName=daed \
-            -X github.com/daeuniverse/dae-wing/db.AppVersion=daed-be4ef87_wing-b089b56_core-dbae2e8" \
-            -o daed-linux-amd64 ./wing
+          pnpm install
+          pnpm build --filter daed
+          cp -r apps/web/dist dist
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: false
+
+      - name: Official make build
+        run: |
+          make SKIP_SUBMODULES=1 GOEXPERIMENT= \
+            OUTPUT=daed-linux-amd64 \
+            APPNAME=daed \
+            VERSION=daed-be4ef87_wing-b089b56_core-dbae2e8
 
       - uses: actions/upload-artifact@v4
         with:
