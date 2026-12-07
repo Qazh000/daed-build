@@ -25,10 +25,11 @@ jobs:
           git -C wing/dae-core log -1 --format='core: %h %s'
 
       - uses: pnpm/action-setup@v4
-        with: { version: 9 }
 
       - uses: actions/setup-node@v4
-        with: { node-version: 20, cache: pnpm }
+        with:
+          node-version: 22
+          cache: pnpm
 
       - name: Build web frontend
         run: |
@@ -41,7 +42,8 @@ jobs:
             -exec sh -c 'gzip -9 -k "$1"; if [ "$(stat -c %s "$1")" -lt "$(stat -c %s "$1.gz")" ]; then rm "$1.gz"; else rm "$1"; fi' sh {} \;
 
       - uses: actions/setup-go@v5
-        with: { go-version: '1.26' }
+        with:
+          go-version: '1.26.11'
 
       - name: Backport Marshaller.Bytes from dae main
         run: |
