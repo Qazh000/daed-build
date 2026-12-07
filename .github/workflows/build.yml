@@ -1,0 +1,87 @@
+name: Build daed official
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: daeuniverse/daed
+          ref: be4ef873c352a9ec930c877a3a821163f4b4ac0a
+          submodules: recursive
+          fetch-depth: 0
+
+      # ★ 调整位置：就是下面这一步，把 submodule 指针挪到官方修复 commit
+      - name: Move submodule pins to official fix commits
+        run: |
+          git -C wing fetch --depth 1 origin b089b568649f03f909477adb6c7db25535a58782
+          git -C wing checkout b089b568649f03f909477adb6c7db25535a58782
+          git -C wing submodule update --init --depth 1
+
+      - name: Verify pins
+        run: |
+          git -C wing log -1 --format='wing: %h %s'
+          git -C wing/dae-core log -1 --format='core: %h %s'
+
+      - uses: pnpm/action-setup@v4
+        with: { version: 9 }
+
+      - uses: actions/setup-node@v4
+        with: { node-version: 20, cache: pnpm }
+
+      - name: Build web frontend
+        run: |
+          pnpm install
+          pnpm build --filter daed
+          mkdir -p wing/webrender/web
+          cp -r apps/web/dist/* wing/webrender/web/
+          # 按 QiuSimons 的方式 gzip 压缩前端（体积 32MB→8.8MB，功能不变）
+          find wing/webrender/web -name "*.map" -type f -delete
+          find wing/webrender/web -type f -size +4k ! -name "*.gz" ! -name "*.woff" ! -name "*.woff2" \
+            -exec sh -c 'gzip -9 -k "$1"; if [ "$(stat -c %s "$1")" -lt "$(stat -c %s "$1.gz")" ]; then rm "$1.gz"; else rm "$1"; fi' sh {} \;
+
+      - uses: actions/setup-go@v5
+        with: { go-version: '1.26' }
+
+      # 从 dae 官方 main 回移 Marshaller.Bytes() —— v2.1.1 tag 缺此方法但 wing b089b56 需要它
+      - name: Backport Marshaller.Bytes from dae main
+        run: |
+          python3 - <<'EOF'
+          p = 'wing/dae-core/config/marshal.go'
+          s = open(p).read()
+          marker = '''type Marshaller struct {
+\tIndentSpace int
+\tIgnoreZero  bool
+\tbuf         bytes.Buffer
+}
+'''
+          patch = marker + '''
+// Bytes returns the marshalled bytes. Backported from dae main.
+func (m *Marshaller) Bytes() []byte {
+\treturn m.buf.Bytes()
+}
+'''
+          assert marker in s, 'marker not found'
+          if 'func (m *Marshaller) Bytes()' not in s:
+              open(p, 'w').write(s.replace(marker, patch, 1))
+          EOF
+
+      - name: Compile eBPF + wing codegen + build daed
+        env:
+          BPF_CLANG: clang
+          CGO_ENABLED: '0'
+          # 注意：不要用 GOEXPERIMENT=newinliner,simd —— go.dev 官方 1.26 不认这两个标签
+        run: |
+          (cd wing/dae-core && go generate ./control/control.go && go generate ./trace/trace.go)
+          (cd wing && go generate ./...)          # 生成 global.Input/Resolver，漏了会报 undefined
+          go build -trimpath -buildvcs=false -tags "embedallowed,trace" \
+            -ldflags "-s -w -X github.com/daeuniverse/dae-wing/db.AppName=daed \
+            -X github.com/daeuniverse/dae-wing/db.AppVersion=daed-be4ef87_wing-b089b56_core-dbae2e8" \
+            -o daed-linux-amd64 ./wing
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: daed-linux-amd64
+          path: daed-linux-amd64
