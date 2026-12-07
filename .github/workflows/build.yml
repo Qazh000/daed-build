@@ -13,7 +13,6 @@ jobs:
           submodules: recursive
           fetch-depth: 0
 
-      # ★ 调整位置：就是下面这一步，把 submodule 指针挪到官方修复 commit
       - name: Move submodule pins to official fix commits
         run: |
           git -C wing fetch --depth 1 origin b089b568649f03f909477adb6c7db25535a58782
@@ -37,7 +36,6 @@ jobs:
           pnpm build --filter daed
           mkdir -p wing/webrender/web
           cp -r apps/web/dist/* wing/webrender/web/
-          # 按 QiuSimons 的方式 gzip 压缩前端（体积 32MB→8.8MB，功能不变）
           find wing/webrender/web -name "*.map" -type f -delete
           find wing/webrender/web -type f -size +4k ! -name "*.gz" ! -name "*.woff" ! -name "*.woff2" \
             -exec sh -c 'gzip -9 -k "$1"; if [ "$(stat -c %s "$1")" -lt "$(stat -c %s "$1.gz")" ]; then rm "$1.gz"; else rm "$1"; fi' sh {} \;
@@ -45,24 +43,13 @@ jobs:
       - uses: actions/setup-go@v5
         with: { go-version: '1.26' }
 
-      # 从 dae 官方 main 回移 Marshaller.Bytes() —— v2.1.1 tag 缺此方法但 wing b089b56 需要它
       - name: Backport Marshaller.Bytes from dae main
         run: |
           python3 - <<'EOF'
           p = 'wing/dae-core/config/marshal.go'
           s = open(p).read()
-          marker = '''type Marshaller struct {
-\tIndentSpace int
-\tIgnoreZero  bool
-\tbuf         bytes.Buffer
-}
-'''
-          patch = marker + '''
-// Bytes returns the marshalled bytes. Backported from dae main.
-func (m *Marshaller) Bytes() []byte {
-\treturn m.buf.Bytes()
-}
-'''
+          marker = "type Marshaller struct {\n\tIndentSpace int\n\tIgnoreZero  bool\n\tbuf         bytes.Buffer\n}\n"
+          patch = marker + "\n// Bytes returns the marshalled bytes. Backported from dae main.\nfunc (m *Marshaller) Bytes() []byte {\n\treturn m.buf.Bytes()\n}\n"
           assert marker in s, 'marker not found'
           if 'func (m *Marshaller) Bytes()' not in s:
               open(p, 'w').write(s.replace(marker, patch, 1))
@@ -72,10 +59,9 @@ func (m *Marshaller) Bytes() []byte {
         env:
           BPF_CLANG: clang
           CGO_ENABLED: '0'
-          # 注意：不要用 GOEXPERIMENT=newinliner,simd —— go.dev 官方 1.26 不认这两个标签
         run: |
           (cd wing/dae-core && go generate ./control/control.go && go generate ./trace/trace.go)
-          (cd wing && go generate ./...)          # 生成 global.Input/Resolver，漏了会报 undefined
+          (cd wing && go generate ./...)
           go build -trimpath -buildvcs=false -tags "embedallowed,trace" \
             -ldflags "-s -w -X github.com/daeuniverse/dae-wing/db.AppName=daed \
             -X github.com/daeuniverse/dae-wing/db.AppVersion=daed-be4ef87_wing-b089b56_core-dbae2e8" \
